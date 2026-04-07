@@ -20,7 +20,7 @@ DEFAULT_MAX_ITERATIONS = 10
 class Agent:
     """Infrastructure-agnostic LLM agentic loop.
 
-    Handles the OpenAI chat-completions ↔ tool-execution cycle.
+    Handles the OpenAI Responses API ↔ tool-execution cycle.
     Yields ``Event`` objects so the caller can persist, stream, or
     transform them however it likes.
     """
@@ -40,22 +40,23 @@ class Agent:
 
     async def run(
         self,
-        messages: list[dict[str, Any]],
+        input_items: list[dict[str, Any]],
         permission_level: PermissionLevel,
         *,
+        instructions: str | None = None,
         tool_context: dict[str, Any] | None = None,
     ) -> AsyncIterator[Event]:
         """Run the agentic loop, yielding events as they happen.
 
         Parameters
         ----------
-        messages:
-            Full message history in OpenAI format (including the system
-            prompt).  The list is **mutated in-place** — tool-call and
-            tool-result messages are appended so the caller can inspect
-            the final state.
+        input_items:
+            Conversation history in Responses API format.
         permission_level:
             Determines which tools the model can see / invoke.
+        instructions:
+            System prompt passed as the ``instructions`` parameter to
+            the Responses API.
         tool_context:
             Extra keyword arguments forwarded to every tool function
             (e.g. ``{"client": telegram_client}``).
@@ -64,59 +65,70 @@ class Agent:
         ctx = tool_context or {}
 
         for _ in range(self.max_iterations):
-            response = await self.openai_client.chat.completions.create(
+            response = await self.openai_client.responses.create(
                 model=self.model,
-                messages=messages,
+                instructions=instructions,
+                input=input_items,
                 tools=tools_schema or None,
             )
 
-            choice = response.choices[0]
+            # Separate function calls from other output items
+            function_calls = [
+                item for item in response.output if item.type == "function_call"
+            ]
 
             # --- No tool calls → final reply ---
-            if choice.finish_reason == "stop" or not choice.message.tool_calls:
-                content = choice.message.content or ""
-                yield Done(content=content)
+            if not function_calls:
+                yield Done(content=response.output_text or "")
                 return
 
-            # --- Assistant message with tool calls ---
-            assistant_dump = choice.message.model_dump()
-            tool_calls_data = assistant_dump.get("tool_calls")
-            messages.append(assistant_dump)
+            # --- Append all output items to input for next turn ---
+            for item in response.output:
+                input_items.append(item.model_dump())
+
+            tool_calls_for_event = [
+                {
+                    "type": "function_call",
+                    "name": fc.name,
+                    "arguments": fc.arguments,
+                    "call_id": fc.call_id,
+                }
+                for fc in function_calls
+            ]
 
             yield AssistantMessage(
-                content=choice.message.content or "",
-                tool_calls=tool_calls_data or [],
+                content=response.output_text or "",
+                tool_calls=tool_calls_for_event,
             )
 
-            # --- Execute each tool ---
-            for tool_call in choice.message.tool_calls:
-                fn_name = tool_call.function.name
-                fn_args = json.loads(tool_call.function.arguments)
+            # --- Execute each function call ---
+            for fc in function_calls:
+                fn_args = json.loads(fc.arguments)
 
                 yield ToolCall(
-                    call_id=tool_call.id,
-                    tool_name=fn_name,
+                    call_id=fc.call_id,
+                    tool_name=fc.name,
                     arguments=fn_args,
                 )
 
                 result = await execute_tool(
                     self.registry,
-                    fn_name,
+                    fc.name,
                     fn_args,
                     **ctx,
                 )
 
-                messages.append(
+                input_items.append(
                     {
-                        "role": "tool",
-                        "tool_call_id": tool_call.id,
-                        "content": json.dumps(result),
+                        "type": "function_call_output",
+                        "call_id": fc.call_id,
+                        "output": json.dumps(result),
                     }
                 )
 
                 yield ToolResult(
-                    call_id=tool_call.id,
-                    tool_name=fn_name,
+                    call_id=fc.call_id,
+                    tool_name=fc.name,
                     arguments=fn_args,
                     result=result,
                 )
