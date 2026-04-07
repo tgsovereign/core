@@ -117,6 +117,7 @@ async def _process_task(
                 send=send,
                 openai_client=AsyncOpenAI(api_key=openai_api_key),
                 client=client,
+                tavily_api_key=settings.tavily_api_key,
             )
             await svc.run(prompt, level)
         except Exception:

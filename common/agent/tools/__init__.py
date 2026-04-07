@@ -14,4 +14,5 @@ from . import (
     read_messages,
     search,
     send_message,
+    web_search,
 )

@@ -25,9 +25,13 @@ logger = logging.getLogger(__name__)
 SYSTEM_PROMPT = """You are Sovereign, an AI assistant with access to the user's Telegram account.
 
 You have the following capabilities (depending on the user's permission level):
-- READ: list chats, read messages, search messages, get chat/user info, list contacts
+- READ: list chats, read messages, search messages, get chat/user info, list contacts, search the web
 - WRITE: send messages, forward messages, edit messages, mark chats as read, pin/unpin messages
 - FULL: delete messages, create group chats
+
+You can search the internet using the web_search tool to find current news, articles, and information.
+This is useful when the user asks you to research a topic, find latest news, or gather information
+before composing and sending messages.
 
 Always explain what you're about to do before using a tool. Be concise and helpful.
 When summarizing messages, include key points and who said what.
@@ -45,6 +49,7 @@ class AgentService:
         send: SendFn,
         openai_client: AsyncOpenAI,
         client: TelegramClient,
+        tavily_api_key: str = "",
     ) -> None:
         self.user_id = user_id
         self.conversation_id = conversation_id
@@ -52,6 +57,7 @@ class AgentService:
         self.send = send
         self.openai_client = openai_client
         self.client = client
+        self.tavily_api_key = tavily_api_key
 
     async def _persist_message(
         self,
@@ -166,7 +172,10 @@ class AgentService:
         async for event in ai.run(
             messages,
             permission_level,
-            tool_context={"client": self.client},
+            tool_context={
+                "client": self.client,
+                "tavily_api_key": self.tavily_api_key,
+            },
         ):
             match event:
                 case AssistantMessage(content=content, tool_calls=tool_calls):
