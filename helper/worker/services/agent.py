@@ -105,15 +105,20 @@ class AgentService:
         except Exception:
             logger.exception("Failed to generate title for conversation %s", self.conversation_id)
 
-    async def _load_history(self) -> list[dict]:
-        """Load stored messages and rebuild the OpenAI messages list."""
+    async def _load_history(self) -> tuple[str, list[dict]]:
+        """Load stored messages and rebuild the Responses API input list.
+
+        Returns ``(instructions, input_items)`` where *instructions* is the
+        system prompt and *input_items* is the conversation history formatted
+        for ``client.responses.create(input=...)``.
+        """
         me = await self.client.get_me()
         user_context = (
             f"\n\nThe current user's Telegram account: "
             f"ID={me.id}, name={me.first_name or ''} {me.last_name or ''}, "
             f"username=@{me.username or 'N/A'}, phone={me.phone or 'N/A'}."
         )
-        messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT + user_context}]
+        instructions = SYSTEM_PROMPT + user_context
 
         async with async_session() as db:
             stmt = (
@@ -124,23 +129,34 @@ class AgentService:
             result = await db.execute(stmt)
             rows = result.scalars().all()
 
+        input_items: list[dict] = []
         for row in rows:
             if row.role == "assistant" and row.tool_calls:
-                messages.append({
-                    "role": "assistant",
-                    "content": row.content,
-                    "tool_calls": row.tool_calls,
-                })
+                # Emit assistant text (if any) then individual function_call items
+                if row.content:
+                    input_items.append({"role": "assistant", "content": row.content})
+                for tc in row.tool_calls:
+                    if tc.get("type") == "function_call":
+                        # Already in Responses API format
+                        input_items.append(tc)
+                    else:
+                        # Legacy Chat Completions format
+                        input_items.append({
+                            "type": "function_call",
+                            "call_id": tc["id"],
+                            "name": tc["function"]["name"],
+                            "arguments": tc["function"]["arguments"],
+                        })
             elif row.role == "tool":
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": row.tool_call_id,
-                    "content": row.content or "",
+                input_items.append({
+                    "type": "function_call_output",
+                    "call_id": row.tool_call_id,
+                    "output": row.content or "",
                 })
             else:
-                messages.append({"role": row.role, "content": row.content or ""})
+                input_items.append({"role": row.role, "content": row.content or ""})
 
-        return messages
+        return instructions, input_items
 
     async def _update_conversation_timestamp(self) -> None:
         async with async_session() as db:
@@ -152,11 +168,11 @@ class AgentService:
                 await db.commit()
 
     async def run(self, prompt: str, permission_level: PermissionLevel) -> None:
-        messages = await self._load_history()
-        is_first_message = len(messages) == 1  # only system prompt
+        instructions, input_items = await self._load_history()
+        is_first_message = len(input_items) == 0
 
         await self._persist_message("user", prompt)
-        messages.append({"role": "user", "content": prompt})
+        input_items.append({"role": "user", "content": prompt})
 
         if is_first_message:
             asyncio.create_task(self._generate_title(prompt))
@@ -164,8 +180,9 @@ class AgentService:
         ai = Agent(self.openai_client, registry)
 
         async for event in ai.run(
-            messages,
+            input_items,
             permission_level,
+            instructions=instructions,
             tool_context={"client": self.client},
         ):
             match event:

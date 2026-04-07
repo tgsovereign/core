@@ -768,10 +768,14 @@ version = "0.1.0"
 source = { directory = "../common" }
 dependencies = [
     { name = "openai" },
+    { name = "telethon" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "openai", specifier = ">=1.0" }]
+requires-dist = [
+    { name = "openai", specifier = ">=2.0" },
+    { name = "telethon", specifier = ">=1.42.0" },
+]
 
 [[package]]
 name = "sovereign-helper"
