@@ -8,6 +8,7 @@ version = "0.1.0"
 description = "Sovereign AI agent core — LLM agentic loop with tool execution"
 requires-python = ">=3.11"
 dependencies = [
+    "httpx>=0.27",
     "openai>=1.0",
     "telethon>=1.42.0",
 ]
